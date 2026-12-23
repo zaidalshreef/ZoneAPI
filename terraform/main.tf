@@ -103,8 +103,15 @@ resource "azurerm_postgresql_flexible_server_database" "zone_db" {
 resource "azurerm_postgresql_flexible_server_firewall_rule" "aks_access" {
   name             = "aks-access"
   server_id        = azurerm_postgresql_flexible_server.postgres.id
-  start_ip_address = "0.0.0.0"
-  end_ip_address   = "255.255.255.255"
+  start_ip_address = data.azurerm_public_ip.aks_outbound.ip_address
+  end_ip_address   = data.azurerm_public_ip.aks_outbound.ip_address
+}
+
+# The public IP address that AKS uses for outbound traffic.
+# Azure creates it in the cluster's node resource group.
+data "azurerm_public_ip" "aks_outbound" {
+  name                = basename(one(azurerm_kubernetes_cluster.aks.network_profile[0].load_balancer_profile[0].effective_outbound_ips))
+  resource_group_name = azurerm_kubernetes_cluster.aks.node_resource_group
 }
 
 # Create AKS Cluster with ACR integration
@@ -138,4 +145,4 @@ resource "azurerm_role_assignment" "aks_acr_pull" {
   scope                = azurerm_container_registry.acr.id
   role_definition_name = "AcrPull"
   principal_id         = azurerm_kubernetes_cluster.aks.kubelet_identity[0].object_id
-} 
+}
