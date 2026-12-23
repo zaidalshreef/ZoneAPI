@@ -4,7 +4,7 @@ A production-ready RESTful API built with ASP.NET Core for managing healthcare a
 
 ## 🏗️ Architecture
 
-- **Backend**: ASP.NET Core 7.0 Web API
+- **Backend**: ASP.NET Core 10.0 Web API
 - **Database**: PostgreSQL (Azure Database for PostgreSQL - Flexible Server)
 - **Container Registry**: Azure Container Registry (ACR) with security scanning
 - **Orchestration**: Azure Kubernetes Service (AKS)
@@ -58,7 +58,7 @@ A production-ready RESTful API built with ASP.NET Core for managing healthcare a
   - Terraform >= 1.5.0
   - Helm >= 3.12.0
 - kubectl
-  - .NET 7.0 SDK
+  - .NET 10.0 SDK
   - Azure CLI
 
 ### 🧪 Local Development & Testing
@@ -477,4 +477,3 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 **🔒 Security Notice**: This project includes comprehensive security scanning and monitoring. Review the [Security Scanning Guide](docs/security-scanning-guide.md) for best practices and vulnerability management procedures.
 
 **🚀 Production Ready**: Enhanced with extensive tooling, monitoring, and security features for enterprise deployment.
-

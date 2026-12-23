@@ -1,16 +1,9 @@
-# --- Simple one‑stage build + runtime ----------------------------------------
-FROM mcr.microsoft.com/dotnet/sdk:7.0
+# --- Build stage: SDK, app and migration bundle ------------------------------
+FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 
-# ---------- prerequisites ----------------------------------------------------
-# NuGet uses HTTPS; make sure root CAs exist, then install EF CLI tool
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates \
-    && rm -rf /var/lib/apt/lists/* \
-    && dotnet tool install --global dotnet-ef --version 7.0.20
-
+RUN dotnet tool install --global dotnet-ef --version 10.0.16
 ENV PATH="$PATH:/root/.dotnet/tools"
 
-# ---------- restore, build, publish -----------------------------------------
 WORKDIR /workspace
 COPY ZoneAPI/ZoneAPI.csproj ZoneAPI/
 RUN dotnet restore ZoneAPI/ZoneAPI.csproj
@@ -19,19 +12,29 @@ COPY . .
 WORKDIR /workspace/ZoneAPI
 RUN dotnet publish -c Release -o /out /p:UseAppHost=false
 
-# ---------- build EF Core bundle and place at expected location --------------
+# Self-contained migration bundle, run by the Kubernetes init container
 RUN mkdir -p /app \
     && dotnet ef migrations bundle \
     --configuration Release \
     --output /app/efbundle \
     --self-contained --target-runtime linux-x64 \
-    && chmod +x /app/efbundle
+    && chmod 755 /app/efbundle
 
-# ---------- switch to app directory & non‑root user --------------------------
-ARG APP_UID=10001
-RUN adduser --disabled-login --gecos '' --uid ${APP_UID} appuser
+# --- Runtime stage: no SDK or source code ------------------------------------
+FROM mcr.microsoft.com/dotnet/aspnet:10.0
+
+# curl is used by the Compose health check and the pipeline's health test
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends curl \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN useradd --no-create-home --shell /usr/sbin/nologin --uid 10001 appuser
+
+COPY --from=build /out /out
+COPY --from=build /app/efbundle /app/efbundle
+
 WORKDIR /out
-USER ${APP_UID}
+USER 10001
 
 EXPOSE 8080
-ENTRYPOINT ["dotnet", "ZoneAPI.dll"] 
+ENTRYPOINT ["dotnet", "ZoneAPI.dll"]
