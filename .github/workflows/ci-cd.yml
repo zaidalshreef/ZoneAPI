@@ -28,7 +28,7 @@ jobs:
     - name: Setup .NET
       uses: actions/setup-dotnet@v4
       with:
-        dotnet-version: 7.0.x
+        dotnet-version: 10.0.x
     
     - name: Restore dependencies
       run: dotnet restore ZoneAPI/ZoneAPI.csproj
@@ -47,10 +47,76 @@ jobs:
         path: ZoneAPI/bin/Release/
         retention-days: 1
 
+  # Build the real image, scan it, then run it against PostgreSQL (no Azure access needed)
+  verify-image:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:14
+        env:
+          POSTGRES_DB: zone
+          POSTGRES_PASSWORD: ci-only
+        ports:
+        - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d zone"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      TEST_DB: Host=localhost;Port=5432;Database=zone;Username=postgres;Password=ci-only
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Build image
+      run: docker build -t zoneapi:ci .
+
+    - name: Block on critical or high vulnerabilities
+      uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+      with:
+        image-ref: zoneapi:ci
+        format: 'table'
+        exit-code: '1'
+        ignore-unfixed: true
+        severity: 'CRITICAL,HIGH'
+
+    - name: Run database migrations
+      run: docker run --rm --network host -e DOTNET_BUNDLE_EXTRACT_BASE_DIR=/tmp --entrypoint /app/efbundle zoneapi:ci --connection "$TEST_DB"
+
+    - name: Start the API and test it
+      run: |
+        docker run -d --name api --network host \
+          -e ASPNETCORE_URLS=http://+:8080 \
+          -e ConnectionStrings__PostgreSQLConnection="$TEST_DB" zoneapi:ci
+        trap 'docker logs api' EXIT
+        curl -fsS --retry 15 --retry-delay 2 --retry-all-errors http://localhost:8080/health | tee health.json
+        grep -q '"connected":true' health.json
+
+  # Check Terraform without touching Azure
+  validate-terraform:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ./terraform
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - uses: hashicorp/setup-terraform@v3
+      with:
+        terraform_version: 1.5.0
+
+    - run: terraform fmt -check -diff
+    - run: terraform init -backend=false
+    - run: terraform validate
+
   # Infrastructure Deployment Job
   deploy-infrastructure:
     runs-on: ubuntu-latest
-    needs: [build-and-test]
+    needs: [build-and-test, verify-image, validate-terraform]
     if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
     
     outputs:
@@ -138,19 +204,14 @@ jobs:
     
     outputs:
       image-tag: ${{ steps.image-tag.outputs.tag }}
-      image-digest: ${{ steps.build.outputs.digest }}
     
     steps:
     - uses: actions/checkout@v4
     
     - name: Generate image tag
       id: image-tag
-      run: |
-        if [ "${{ github.ref }}" == "refs/heads/main" ] || [ "${{ github.ref }}" == "refs/heads/master" ]; then
-          echo "tag=latest" >> $GITHUB_OUTPUT
-        else
-          echo "tag=${{ github.sha }}" >> $GITHUB_OUTPUT
-        fi
+      # A unique tag per commit makes Kubernetes pull and roll out the new image
+      run: echo "tag=${{ github.sha }}" >> $GITHUB_OUTPUT
     
     - name: Azure Login
       uses: azure/login@v1
@@ -200,12 +261,13 @@ jobs:
     - name: Set up Docker Buildx
       uses: docker/setup-buildx-action@v3
     
-    - name: Build and push Docker image
+    - name: Build Docker image
       id: build
       uses: docker/build-push-action@v5
       with:
         context: .
-        push: true
+        push: false
+        load: true
         tags: ${{ steps.acr-info.outputs.login-server }}/${{ env.IMAGE_NAME }}:${{ steps.image-tag.outputs.tag }}
         labels: |
           org.opencontainers.image.title=${{ env.IMAGE_NAME }}
@@ -216,11 +278,20 @@ jobs:
         cache-to: type=gha,mode=max
 
     - name: 🔒 Run Trivy Security Scan
-      uses: aquasecurity/trivy-action@master
+      uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
       with:
         image-ref: ${{ steps.acr-info.outputs.login-server }}/${{ env.IMAGE_NAME }}:${{ steps.image-tag.outputs.tag }}
         format: 'sarif'
         output: 'trivy-results.sarif'
+
+    - name: 🚫 Block release on critical or high image vulnerabilities
+      uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+      with:
+        image-ref: ${{ steps.acr-info.outputs.login-server }}/${{ env.IMAGE_NAME }}:${{ steps.image-tag.outputs.tag }}
+        format: 'table'
+        exit-code: '1'
+        ignore-unfixed: true
+        severity: 'CRITICAL,HIGH'
 
     - name: 📊 Upload Trivy Scan Results to GitHub Security Tab
       if: always() && github.event_name != 'pull_request'
@@ -230,7 +301,7 @@ jobs:
         category: 'trivy-container-image'
 
     - name: 🔍 Run Trivy Filesystem Scan
-      uses: aquasecurity/trivy-action@master
+      uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
       with:
         scan-type: 'fs'
         scan-ref: '.'
@@ -239,9 +310,12 @@ jobs:
         ignore-unfixed: true
         severity: 'CRITICAL,HIGH'
 
+    - name: Push Docker image
+      run: docker push "${{ steps.acr-info.outputs.login-server }}/${{ env.IMAGE_NAME }}:${{ steps.image-tag.outputs.tag }}"
+
     - name: 📋 Generate Trivy Security Report
       if: always()
-      uses: aquasecurity/trivy-action@master
+      uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
       with:
         image-ref: ${{ steps.acr-info.outputs.login-server }}/${{ env.IMAGE_NAME }}:${{ steps.image-tag.outputs.tag }}
         format: 'table'
@@ -472,4 +546,4 @@ jobs:
           echo ""
           echo "❌ Comprehensive validation failed!"
           exit 1
-        fi 
+        fi
