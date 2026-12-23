@@ -295,13 +295,15 @@ kubectl describe job <job-name> -n "$NAMESPACE"
 # Verify firewall rule allows AKS traffic
 az postgres flexible-server firewall-rule list --resource-group "$RESOURCE_GROUP" --name "$POSTGRES_SERVER"
 
-# Add rule if needed (adjust IP range as needed)
+# Terraform allows only the AKS outbound IP. If the rule is missing, run `terraform apply`.
+# To test from your own machine, add a temporary rule for your IP and delete it afterwards.
+MY_IP=$(curl -s https://api.ipify.org)
 az postgres flexible-server firewall-rule create \
     --resource-group "$RESOURCE_GROUP" \
     --name "$POSTGRES_SERVER" \
-    --rule-name aks-access \
-    --start-ip-address 0.0.0.0 \
-    --end-ip-address 255.255.255.255
+    --rule-name temp-my-ip \
+    --start-ip-address "$MY_IP" \
+    --end-ip-address "$MY_IP"
 ```
 
 ## 📊 Monitoring and Debugging
@@ -371,4 +373,4 @@ If you encounter issues not covered in this guide:
 3. Review the logs from manual testing
 4. Consult the Azure, Kubernetes, and Helm documentation
 
-Remember: The goal is to get the manual steps working first. Once they work, the automated pipeline will simply repeat the same steps. 
+Remember: The goal is to get the manual steps working first. Once they work, the automated pipeline will simply repeat the same steps.
